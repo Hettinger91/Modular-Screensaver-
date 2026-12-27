@@ -8,7 +8,18 @@
 
   const TAG = "modular-screensaver-overlay";
   const EXCLUDED = ["/config", "/developer-tools", "/hassio", "/profile", "/auth", "/onboarding", "/hacs", "/_my_redirect"];
-  const ACTIVITY = ["pointerdown", "touchstart", "keydown", "wheel"];
+  const MOMENTARY = new Set(["event", "button", "input_button"]);
+
+  // Kennung dieses Geräts/Tabs: bleibt beim Neuladen gleich, damit das Backend Aussetzer überbrücken kann
+  const CLIENT_ID = (() => {
+    const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+    try {
+      const k = "modular_screensaver_client";
+      const id = sessionStorage.getItem(k) || fresh();
+      sessionStorage.setItem(k, id);
+      return id;
+    } catch (e) { return fresh(); }
+  })();
 
   const WEATHER_ICONS = {
     "clear-night": "mdi:weather-night", cloudy: "mdi:weather-cloudy", exceptional: "mdi:alert-circle-outline",
@@ -25,7 +36,8 @@
     cfg: null, enabled: false, applies: false,
     visible: false, timer: null, swallowUntil: 0,
     el: null, tick: null, moveTimer: null,
-    forecast: null, forecastUnsub: null, forecastKey: null,
+    forecast: null, forecastUnsub: null, forecastKey: null, forecastRetry: 0,
+    wakeSeen: {},
     subscribed: false, subscribing: false,
   };
 
@@ -131,7 +143,7 @@
     const p = window.location.pathname;
     if (EXCLUDED.some((x) => p === x || p.startsWith(x + "/"))) return false;
     const raw = (state.cfg && state.cfg.paths) || "";
-    const list = raw.split(/[,\n;]/).map((s) => s.trim()).filter(Boolean).map((s) => (s.startsWith("/") ? s : "/" + s));
+    const list = raw.split(/[,\n;]/).map((s) => s.trim().replace(/^https?:\/\/[^/]+/i, "")).filter(Boolean).map((s) => (s.startsWith("/") ? s : "/" + s));
     if (!list.length) return true;
     return list.some((x) => p === x || p.startsWith(x.endsWith("/") ? x : x + "/") || p === x.replace(/\/$/, ""));
   }
@@ -148,15 +160,61 @@
   function onIdle() {
     state.timer = null;
     if (!canRun()) return;
-    if (document.visibilityState === "hidden" || !pathAllowed()) { resetTimer(); return; }
+    if (document.visibilityState === "hidden" || !pathAllowed() || wakeActive()) { resetTimer(); return; }
     show();
+  }
+
+  // ------------------------------------------------------------ Klingel / Aufwecken
+  const wakeIds = () => (state.cfg && state.cfg.wake_entities) || [];
+  const isMomentary = (id) => MOMENTARY.has(id.split(".")[0]);
+
+  function wakeActive() {
+    const h = getHass();
+    return !!h && wakeIds().some((id) => !isMomentary(id) && isAlertActive(h.states[id]));
+  }
+
+  function checkWake() {
+    const h = getHass();
+    if (!h || !canRun()) { state.wakeSeen = {}; return; }
+    let fired = false;
+    wakeIds().forEach((id) => {
+      const st = h.states[id];
+      if (!st || st.state === "unavailable") return;
+      const prev = state.wakeSeen[id];
+      if (isMomentary(id)) {
+        // Zustand ist der Zeitpunkt der letzten Betätigung
+        if (st.state === "unknown" && prev !== undefined) return;
+        if (prev !== undefined && prev !== st.state) fired = true;
+        state.wakeSeen[id] = st.state;
+      } else {
+        const on = isAlertActive(st);
+        if (on && prev === false) fired = true;
+        state.wakeSeen[id] = on;
+      }
+    });
+    if (fired) onWake();
+  }
+
+  function onWake() {
+    const allowed = pathAllowed();
+    hide();
+    resetTimer();
+    if (allowed && document.visibilityState !== "hidden") navigate(state.cfg.wake_path);
+  }
+
+  function navigate(target) {
+    const t = String(target || "").trim();
+    if (!t || !(t.startsWith("#") || (t.startsWith("/") && !t.startsWith("//")))) return;
+    const url = t.startsWith("#") ? window.location.pathname + window.location.search + t : t;
+    window.history.pushState(null, "", url);
+    window.dispatchEvent(new CustomEvent("location-changed", { bubbles: true, composed: true, detail: { replace: false } }));
   }
 
   // ------------------------------------------------------------ Websocket
   function report(active) {
     const h = getHass();
     if (!h || !h.connection) return;
-    h.connection.sendMessagePromise({ type: "modular_screensaver/report", active }).catch(() => {});
+    h.connection.sendMessagePromise({ type: "modular_screensaver/report", active, client_id: CLIENT_ID }).catch(() => {});
   }
 
   function onMessage(msg) {
@@ -170,7 +228,7 @@
       state.cfg = msg.config || {};
       state.enabled = !!msg.enabled;
       state.applies = !!msg.applies;
-      if (!canRun()) { hide(true); }
+      if (!canRun()) { hide(); }
       else if (state.visible) { build(); report(true); }
       resetTimer();
     }
@@ -185,14 +243,18 @@
     if (boundConn !== conn) {
       boundConn = conn;
       // Nach Verbindungsabbruch (z. B. HA-Neustart) selbst neu abonnieren
-      conn.addEventListener("ready", () => { state.subscribed = false; subscribe(); });
+      conn.addEventListener("ready", () => {
+        state.subscribed = false;
+        state.forecastUnsub = null; // altes Abo gibt es nicht mehr -> update() abonniert neu
+        subscribe();
+      });
     }
     state.subscribing = true;
     try {
-      await conn.subscribeMessage(onMessage, { type: "modular_screensaver/subscribe" }, { resubscribe: false });
+      await conn.subscribeMessage(onMessage, { type: "modular_screensaver/subscribe", client_id: CLIENT_ID }, { resubscribe: false });
       state.subscribed = true;
       retryMs = 3000;
-      if (state.visible) report(true);
+      report(state.visible);
     } catch (err) {
       state.subscribed = false;
       // Integration (noch) nicht geladen -> später erneut
@@ -209,13 +271,9 @@
     if (state.el) return state.el;
     const el = document.createElement(TAG);
     const root = el.attachShadow({ mode: "open" });
-    root.innerHTML = `<style>${CSS}</style><div class="bg"></div><div class="dim"></div><div class="wrap"><div class="content"></div></div>`;
-    const swallow = (e) => { e.preventDefault(); e.stopPropagation(); };
-    el.addEventListener("pointerdown", swallow);
-    el.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
-    el.addEventListener("pointerup", (e) => { swallow(e); setTimeout(() => hide(), 300); });
-    el.addEventListener("click", (e) => { swallow(e); hide(); });
-    el.addEventListener("contextmenu", swallow);
+    root.innerHTML = `<style>${CSS}</style><div class="bg"></div><div class="dim"></div><div class="wrap"><div class="content"></div></div><div class="info"><div class="ititle"></div><img alt=""></div>`;
+    // Als Popover liegt der Schoner auch über geöffneten HA-Dialogen (Top-Layer)
+    if (typeof el.showPopover === "function") el.popover = "manual";
     state.el = el;
     return el;
   }
@@ -226,15 +284,16 @@
     const el = ensureEl();
     build();
     document.body.appendChild(el);
+    if (el.popover) { try { el.showPopover(); } catch (e) { /* normales Overlay genügt */ } }
     state.visible = true;
     requestAnimationFrame(() => el.classList.add("on"));
     update();
     state.tick = setInterval(update, 1000);
-    if (state.cfg.burn_in) { move(); state.moveTimer = setInterval(move, 60000); }
+    applyBurnIn();
     report(true);
   }
 
-  function hide(silent) {
+  function hide() {
     if (!state.visible) return;
     state.visible = false;
     clearInterval(state.tick); state.tick = null;
@@ -246,9 +305,18 @@
     resetTimer();
   }
 
+  function applyBurnIn() {
+    clearInterval(state.moveTimer);
+    state.moveTimer = null;
+    if (state.cfg && state.cfg.burn_in) { move(); state.moveTimer = setInterval(move, 60000); }
+    else state.el.shadowRoot.querySelectorAll(".content, .info").forEach((n) => { n.style.transform = ""; });
+  }
+
   function move() {
-    const c = state.el && state.el.shadowRoot.querySelector(".content");
-    if (!c) return;
+    if (!state.el) return;
+    const c = state.el.shadowRoot.querySelector(".content");
+    const info = state.el.shadowRoot.querySelector(".info");
+    info.style.transform = `translate(${(Math.random() * 3).toFixed(2)}vw, ${(-Math.random() * 3).toFixed(2)}vh)`;
     const x = (Math.random() * 2 - 1) * 4;
     const y = (Math.random() * 2 - 1) * 4;
     c.style.transform = `translate(${x.toFixed(2)}vw, ${y.toFixed(2)}vh)`;
@@ -276,7 +344,7 @@
     bg.className = "bg " + (cfg.background || "black");
     bg.style.backgroundImage = "";
     if (cfg.background === "image" && cfg.background_image) {
-      bg.style.backgroundImage = `linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.55)), url("${String(cfg.background_image).replace(/"/g, "%22")}")`;
+      bg.style.backgroundImage = `linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.55)), url("${String(cfg.background_image).replace(/\\/g, "%5C").replace(/"/g, "%22")}")`;
     }
 
     const c = root.querySelector(".content");
@@ -299,7 +367,7 @@
     });
     state.lastAlertKey = null;
     startForecast(hass);
-    if (state.visible) update();
+    if (state.visible) { applyBurnIn(); update(); }
   }
 
   // Werte aktualisieren (jede Sekunde)
@@ -343,7 +411,10 @@
         root.querySelector(".wcond").textContent = fmtState(hass, st);
       }
     }
+    // Vorhersage nachholen, z. B. wenn die Wetter-Entität nach einem Neustart erst später kommt
+    if (!state.forecastUnsub && Date.now() > state.forecastRetry) startForecast(hass);
     renderForecast(root, lg);
+    renderInfo(root, hass, cfg);
 
     // Hinweise
     const al = root.querySelector(".alerts");
@@ -396,6 +467,20 @@
     });
   }
 
+  // Zusatzbild, z. B. QR-Code fürs Gäste-WLAN
+  function renderInfo(root, hass, cfg) {
+    const box = root.querySelector(".info");
+    const src = String(cfg.info_image || "");
+    const picture = /^(image|camera)\.[a-z0-9_]+$/.test(src)
+      ? (hass.states[src] && hass.states[src].attributes.entity_picture) || "" : src;
+    const show = !!picture && (!cfg.info_entity || isAlertActive(hass.states[cfg.info_entity]));
+    box.classList.toggle("show", show);
+    if (!show) return;
+    const img = box.querySelector("img");
+    if (img.getAttribute("src") !== picture) img.setAttribute("src", picture);
+    box.querySelector(".ititle").textContent = cfg.info_title || "";
+  }
+
   // ------------------------------------------------------------ Vorhersage
   function stopForecast() {
     if (state.forecastUnsub) {
@@ -408,6 +493,7 @@
   }
 
   function startForecast(hass) {
+    state.forecastRetry = Date.now() + 30000;
     const cfg = state.cfg || {};
     const id = cfg.weather_entity;
     if (!hass || !id || !cfg.show_forecast) { stopForecast(); return; }
@@ -418,13 +504,14 @@
     if (!type) { stopForecast(); return; }
     const key = `${id}|${type}`;
     if (state.forecastKey === key && state.forecastUnsub) return;
-    stopForecast();
+    if (state.forecastKey !== key) stopForecast();
     state.forecastKey = key;
-    state.forecastUnsub = hass.connection
-      .subscribeMessage((ev) => { state.forecast = { type, items: (ev && ev.forecast) || [] }; }, {
+    const sub = hass.connection
+      .subscribeMessage((ev) => { if (state.forecastUnsub === sub) state.forecast = { type, items: (ev && ev.forecast) || [] }; }, {
         type: "weather/subscribe_forecast", entity_id: id, forecast_type: type,
-      })
-      .catch((e) => { console.warn("[Modular Screensaver] Vorhersage nicht verfügbar", e); state.forecastUnsub = null; });
+      }, { resubscribe: false })
+      .catch((e) => { console.warn("[Modular Screensaver] Vorhersage nicht verfügbar", e); if (state.forecastUnsub === sub) state.forecastUnsub = null; });
+    state.forecastUnsub = sub;
   }
 
   function renderForecast(root, lg) {
@@ -460,7 +547,8 @@
 
   // ------------------------------------------------------------ Styles
   const CSS = `
-    :host { position: fixed; inset: 0; z-index: 2147483000; display: block; opacity: 0; transition: opacity .6s ease;
+    :host { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0;
+      border: 0; overflow: hidden; background: transparent; z-index: 2147483000; display: block; opacity: 0; transition: opacity .6s ease;
       color: var(--ss-fg); font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, "Helvetica Neue", Arial, sans-serif));
       cursor: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; touch-action: none; }
     :host(.on) { opacity: 1; }
@@ -494,17 +582,35 @@
     .ttext { display: flex; flex-direction: column; line-height: 1.2; }
     .tval { font-size: 1.25em; font-weight: 400; white-space: nowrap; }
     .tname { color: var(--ss-fg2); font-size: .8em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 14em; }
+    .info { position: absolute; left: 24px; bottom: 24px; display: none; flex-direction: column; align-items: center; gap: 10px;
+      transition: transform 8s ease-in-out; }
+    .info.show { display: flex; }
+    .info img { width: min(21vh, 150px); height: min(21vh, 150px); object-fit: contain; border-radius: 12px; }
+    .ititle { font-size: min(2.6vw, 3.4vh); font-weight: 500; white-space: nowrap; } .ititle:empty { display: none; }
   `;
 
   // ------------------------------------------------------------ Start
-  ACTIVITY.forEach((evt) =>
-    window.addEventListener(evt, () => { if (!state.visible) resetTimer(); }, { capture: true, passive: true })
-  );
-  // Tipp, der den Schoner beendet, nicht an das Dashboard durchreichen
-  ["click", "pointerup", "mouseup", "touchend"].forEach((evt) =>
-    window.addEventListener(evt, (e) => {
-      if (Date.now() < state.swallowUntil) { e.stopPropagation(); if (e.cancelable) e.preventDefault(); }
-    }, { capture: true })
+  // Eingaben zentral am Fenster abfangen: So endet der Schoner auch dann beim Tippen, wenn darunter
+  // ein modaler Dialog offen ist, und der Tipp löst im Dashboard nichts aus.
+  function onInput(e) {
+    if (state.visible) {
+      e.stopImmediatePropagation();
+      const shortcut = e.type === "keydown" && (e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key));
+      if (e.cancelable && !PASSIVE.has(e.type) && !shortcut) e.preventDefault();
+      if (e.type === "click" || e.type === "keydown") hide();
+      else if (e.type === "pointerup" || e.type === "touchend") setTimeout(hide, 300);
+      return;
+    }
+    if (RELEASE.has(e.type)) {
+      if (Date.now() < state.swallowUntil) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
+      return;
+    }
+    resetTimer();
+  }
+  const PASSIVE = new Set(["touchstart", "wheel"]);
+  const RELEASE = new Set(["click", "pointerup", "mouseup", "touchend", "contextmenu"]);
+  ["pointerdown", "mousedown", "touchstart", "keydown", "wheel", ...RELEASE].forEach((evt) =>
+    window.addEventListener(evt, onInput, { capture: true, passive: PASSIVE.has(evt) })
   );
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resetTimer(); });
 
@@ -513,6 +619,8 @@
     enabled: state.enabled, applies: state.applies, visible: state.visible, subscribed: state.subscribed,
     timerRunning: !!state.timer, pathAllowed: state.cfg ? pathAllowed() : null, path: window.location.pathname, config: state.cfg,
   });
+
+  setInterval(checkWake, 500);
 
   const boot = setInterval(() => {
     const h = getHass();

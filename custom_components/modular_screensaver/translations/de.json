@@ -12,6 +12,9 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_path": "Bitte einen Pfad angeben, der mit / oder # beginnt."
+    },
     "step": {
       "init": {
         "title": "Modular Screensaver",
@@ -19,7 +22,8 @@
           "general": "Allgemein (Zeit, Benutzer, Dashboards)",
           "content": "Inhalt (Uhr, Wetter, Entitäten)",
           "look": "Aussehen",
-          "display": "Display-Helligkeit & Nachtmodus"
+          "display": "Display-Helligkeit & Nachtmodus",
+          "wake": "Klingel & Aufwecken"
         }
       },
       "general": {
@@ -45,11 +49,16 @@
           "show_forecast": "Vorhersage anzeigen",
           "forecast_days": "Tage Vorhersage",
           "entities": "Werte anzeigen (Entitäten)",
-          "alert_entities": "Hinweise (nur sichtbar, wenn aktiv)"
+          "alert_entities": "Hinweise (nur sichtbar, wenn aktiv)",
+          "info_image": "Zusatzbild (z. B. Gäste-WLAN-QR-Code)",
+          "info_title": "Text zum Zusatzbild",
+          "info_entity": "Zusatzbild nur zeigen, wenn aktiv"
         },
         "data_description": {
           "entities": "Werden als Kacheln mit Symbol, Name und Wert angezeigt.",
-          "alert_entities": "Z. B. Fenster, Türen, Rauchmelder oder DWD-Warnstufe. Erscheinen nur, wenn sie an/offen/ausgelöst bzw. > 0 sind."
+          "alert_entities": "Z. B. Fenster, Türen, Rauchmelder oder DWD-Warnstufe. Erscheinen nur, wenn sie an/offen/ausgelöst bzw. > 0 sind.",
+          "info_image": "Bild-Adresse wie /local/gast-wlan.png oder eine image-Entität wie image.gast_wlan. Erscheint unten links.",
+          "info_entity": "Leer = Zusatzbild immer zeigen. Sonst z. B. ein Schalter-Helfer."
         }
       },
       "look": {
@@ -81,6 +90,17 @@
           "display_entity": "Optional, z. B. light.touchkio_walldisplay_display. Leer = Helligkeit wird nicht gesteuert.",
           "dim_brightness": "0 % = Display ausschalten.",
           "night_action": "Was nachts passiert, wenn der Screensaver startet."
+        }
+      },
+      "wake": {
+        "title": "Klingel & Aufwecken",
+        "data": {
+          "wake_entities": "Aufwecken durch",
+          "wake_path": "Danach öffnen"
+        },
+        "data_description": {
+          "wake_entities": "Z. B. Türklingel. Wird eine dieser Entitäten aktiv, endet der Screensaver sofort; solange sie aktiv ist, startet er nicht. Taster- und Ereignis-Entitäten wecken bei jeder Betätigung.",
+          "wake_path": "Optional, z. B. /dashboard-home/tablet#klingel oder nur #klingel für ein Popup. Leer = aktuelle Seite bleibt offen."
         }
       }
     }

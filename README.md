@@ -10,12 +10,15 @@ Komplett über die Oberfläche einstellbar, keine Ressource, kein YAML, keine Ka
 
 ## Funktionen
 
-- Startet nach einstellbarer Zeit ohne Berührung, Tippen beendet ihn (der Tipp löst nichts im Dashboard aus)
+- Startet nach einstellbarer Zeit ohne Berührung, Tippen oder eine Taste beendet ihn (der Tipp löst nichts im Dashboard aus)
 - **Uhr** (24 h / 12 h, optional Sekunden, Größe einstellbar) und **Datum**
 - **Wetter** (beliebige `weather`-Entität) mit **Vorhersage** (1–7 Tage)
 - **Werte beliebiger Entitäten** als Kacheln (Symbol, Name, Wert)
 - **Hinweise**: Entitäten, die nur erscheinen, wenn sie aktiv sind (Fenster offen, Bewegung, Rauch, DWD-Warnstufe > 0 …) –
   bei DWD-Warnungen werden die Warnungstexte angezeigt
+- **Zusatzbild** unten links, z. B. QR-Code fürs Gäste-WLAN – immer oder nur, wenn eine Entität aktiv ist
+- **Klingel & Aufwecken**: beendet den Schoner, sobald eine Entität aktiv wird, und öffnet auf Wunsch eine Seite oder ein Popup
+- Liegt auch über geöffneten Dialogen
 - Hintergrund schwarz, dunkler Verlauf oder eigenes Bild; Schriftfarbe; Software-Abdunkelung
 - **Einbrennschutz**: Inhalt wandert langsam
 - Nur für bestimmte **Benutzer** und/oder bestimmte **Dashboards** (Einstellungsseiten sind immer ausgenommen)
@@ -40,7 +43,8 @@ Komplett über die Oberfläche einstellbar, keine Ressource, kein YAML, keine Ka
    - **Inhalt** – Uhr, Datum, Wetter, Entitäten, Hinweise
    - **Aussehen** – Hintergrund, Farbe, Größe, Einbrennschutz
    - **Display** – Helligkeits-Entität, Nachtmodus
-5. Das Tablet einmal neu laden (nur nach der Erstinstallation nötig).
+   - **Klingel & Aufwecken** – Entitäten und Ziel (z. B. `#klingel`)
+5. Das Tablet einmal neu laden (nach der Installation und nach jedem Update).
 
 ## Tipps
 
@@ -48,7 +52,7 @@ Komplett über die Oberfläche einstellbar, keine Ressource, kein YAML, keine Ka
   Dann bekommt dein PC/Handy keinen Schoner.
 - Dashboards einschränken: kommagetrennte URL-Anfänge, z. B. `/dashboard-home, /wand-tablet`.
 - Eigenes Hintergrundbild: Datei nach `/config/www/` legen und als `/local/datei.jpg` eintragen.
-- Klingel-Beispiel:
+- Klingel: am einfachsten unter *Klingel & Aufwecken* eintragen. Alternativ per Automation:
 
 ```yaml
 triggers:
@@ -71,6 +75,19 @@ Ein bisheriges eigenes Screensaver-Modul (Dashboard-Ressource) vorher entfernen,
 ## Voraussetzungen
 
 Home Assistant 2025.1 oder neuer. Getestet mit 2026.10.
+
+## Änderungen
+
+### 1.1.0
+
+- Neu: Klingel & Aufwecken mit optionalem Ziel, Zusatzbild (z. B. Gäste-WLAN-QR), Beenden per Tastatur
+- Behoben: Schoner lag unter geöffneten Dialogen
+- Behoben: Display wurde bei kurzen Verbindungsabbrüchen hell, auch nachts
+- Behoben: Display blieb dunkel, wenn es beim Aufwecken kurz nicht erreichbar war (wird jetzt wiederholt)
+- Behoben: Bei ausgeschaltetem Schoner setzte jeder HA-Neustart die Display-Helligkeit
+- Behoben: Nachts „Nichts ändern“ setzte beim Aufwecken trotzdem die Helligkeit
+- Behoben: Vorhersage fehlte, wenn die Wetter-Entität erst später verfügbar war
+- Behoben: Attribut `devices` des Sensors war bei mehreren Geräten falsch; Umschalten des Einbrennschutzes wirkte nicht sofort
 
 ## Lizenz
 

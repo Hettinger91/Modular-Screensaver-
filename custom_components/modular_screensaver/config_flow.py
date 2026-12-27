@@ -26,6 +26,9 @@ from .const import (
     CONF_ENTITIES,
     CONF_FORECAST_DAYS,
     CONF_IDLE_TIME,
+    CONF_INFO_ENTITY,
+    CONF_INFO_IMAGE,
+    CONF_INFO_TITLE,
     CONF_NIGHT_ACTION,
     CONF_NIGHT_END,
     CONF_NIGHT_START,
@@ -37,6 +40,8 @@ from .const import (
     CONF_SHOW_SECONDS,
     CONF_SOFT_DIM,
     CONF_USERS,
+    CONF_WAKE_ENTITIES,
+    CONF_WAKE_PATH,
     CONF_WEATHER_ENTITY,
     CONTENT_KEYS,
     DEFAULTS,
@@ -47,6 +52,7 @@ from .const import (
     NIGHT_DIM,
     NIGHT_NONE,
     NIGHT_OFF,
+    WAKE_KEYS,
 )
 
 
@@ -81,7 +87,7 @@ class ScreensaverConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ScreensaverOptionsFlow(OptionsFlow):
-    """Einstellungen in drei Bereichen (Menü)."""
+    """Einstellungen in fünf Bereichen (Menü)."""
 
     def _opts(self) -> dict[str, Any]:
         return {**DEFAULTS, **self.config_entry.options}
@@ -94,7 +100,7 @@ class ScreensaverOptionsFlow(OptionsFlow):
         return self.async_create_entry(data=data)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["general", "content", "look", "display"])
+        return self.async_show_menu(step_id="init", menu_options=["general", "content", "look", "display", "wake"])
 
     # ------------------------------------------------------------- Allgemein
     async def async_step_general(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -127,6 +133,8 @@ class ScreensaverOptionsFlow(OptionsFlow):
     async def async_step_content(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             user_input[CONF_FORECAST_DAYS] = int(user_input[CONF_FORECAST_DAYS])
+            for key in (CONF_INFO_IMAGE, CONF_INFO_TITLE):
+                user_input[key] = (user_input.get(key) or "").strip()
             return self._save(CONTENT_KEYS, user_input)
 
         opts = self._opts()
@@ -147,6 +155,15 @@ class ScreensaverOptionsFlow(OptionsFlow):
                 vol.Optional(CONF_ALERT_ENTITIES, default=opts[CONF_ALERT_ENTITIES] or []): sel.EntitySelector(
                     sel.EntitySelectorConfig(multiple=True)
                 ),
+                vol.Optional(
+                    CONF_INFO_IMAGE, description={"suggested_value": opts[CONF_INFO_IMAGE]}
+                ): sel.TextSelector(),
+                vol.Optional(
+                    CONF_INFO_TITLE, description={"suggested_value": opts[CONF_INFO_TITLE]}
+                ): sel.TextSelector(),
+                vol.Optional(
+                    CONF_INFO_ENTITY, description={"suggested_value": opts[CONF_INFO_ENTITY]}
+                ): sel.EntitySelector(sel.EntitySelectorConfig()),
             }
         )
         return self.async_show_form(step_id="content", data_schema=schema)
@@ -213,3 +230,28 @@ class ScreensaverOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="display", data_schema=schema)
+
+    # --------------------------------------------------- Klingel / Aufwecken
+    async def async_step_wake(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        values = self._opts()
+        if user_input is not None:
+            path = (user_input.get(CONF_WAKE_PATH) or "").strip()
+            user_input[CONF_WAKE_PATH] = path
+            # Nur Ziele innerhalb von Home Assistant zulassen
+            if not path or path.startswith("#") or (path.startswith("/") and not path.startswith("//")):
+                return self._save(WAKE_KEYS, user_input)
+            errors[CONF_WAKE_PATH] = "invalid_path"
+            values = {**values, **user_input}
+
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_WAKE_ENTITIES, default=values[CONF_WAKE_ENTITIES] or []): sel.EntitySelector(
+                    sel.EntitySelectorConfig(multiple=True)
+                ),
+                vol.Optional(
+                    CONF_WAKE_PATH, description={"suggested_value": values[CONF_WAKE_PATH]}
+                ): sel.TextSelector(),
+            }
+        )
+        return self.async_show_form(step_id="wake", data_schema=schema, errors=errors)

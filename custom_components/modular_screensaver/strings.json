@@ -12,6 +12,9 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_path": "Enter a path that starts with / or #."
+    },
     "step": {
       "init": {
         "title": "Modular Screensaver",
@@ -19,7 +22,8 @@
           "general": "General (time, users, dashboards)",
           "content": "Content (clock, weather, entities)",
           "look": "Appearance",
-          "display": "Display brightness & night mode"
+          "display": "Display brightness & night mode",
+          "wake": "Doorbell & wake-up"
         }
       },
       "general": {
@@ -45,11 +49,16 @@
           "show_forecast": "Show forecast",
           "forecast_days": "Forecast days",
           "entities": "Show values (entities)",
-          "alert_entities": "Alerts (only visible when active)"
+          "alert_entities": "Alerts (only visible when active)",
+          "info_image": "Extra image (e.g. guest Wi-Fi QR code)",
+          "info_title": "Extra image caption",
+          "info_entity": "Show extra image only while active"
         },
         "data_description": {
           "entities": "Shown as tiles with icon, name and value.",
-          "alert_entities": "E.g. windows, doors, smoke detectors. Only shown when on/open/triggered or > 0."
+          "alert_entities": "E.g. windows, doors, smoke detectors. Only shown when on/open/triggered or > 0.",
+          "info_image": "Image address such as /local/guest-wifi.png or an image entity such as image.guest_wifi. Shown at the bottom left.",
+          "info_entity": "Empty = always show the extra image. Otherwise e.g. a toggle helper."
         }
       },
       "look": {
@@ -81,6 +90,17 @@
           "display_entity": "Optional. Empty = brightness is not controlled.",
           "dim_brightness": "0 % = turn display off.",
           "night_action": "What happens at night when the screensaver starts."
+        }
+      },
+      "wake": {
+        "title": "Doorbell & wake-up",
+        "data": {
+          "wake_entities": "Wake up on",
+          "wake_path": "Then open"
+        },
+        "data_description": {
+          "wake_entities": "For example a doorbell. When one of these entities becomes active the screensaver ends at once; it does not start while one is active. Button and event entities wake on every press.",
+          "wake_path": "Optional, e.g. /dashboard-home/tablet#doorbell, or just #doorbell for a pop-up. Empty = stay on the current page."
         }
       }
     }

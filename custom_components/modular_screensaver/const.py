@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "modular_screensaver"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 URL_BASE = f"/{DOMAIN}_static"
 JS_FILE = "modular-screensaver.js"
@@ -17,6 +17,10 @@ CONF_IDLE_TIME = "idle_time"
 CONF_USERS = "users"
 CONF_PATHS = "paths"
 
+# --- Klingel / Aufwecken
+CONF_WAKE_ENTITIES = "wake_entities"
+CONF_WAKE_PATH = "wake_path"
+
 # --- Inhalt
 CONF_SHOW_CLOCK = "show_clock"
 CONF_CLOCK_24H = "clock_24h"
@@ -27,6 +31,9 @@ CONF_SHOW_FORECAST = "show_forecast"
 CONF_FORECAST_DAYS = "forecast_days"
 CONF_ENTITIES = "entities"
 CONF_ALERT_ENTITIES = "alert_entities"
+CONF_INFO_IMAGE = "info_image"
+CONF_INFO_TITLE = "info_title"
+CONF_INFO_ENTITY = "info_entity"
 
 # --- Aussehen
 CONF_BACKGROUND = "background"
@@ -53,6 +60,7 @@ NIGHT_DIM = "dim"
 NIGHT_NONE = "none"
 
 GENERAL_KEYS = (CONF_IDLE_TIME, CONF_USERS, CONF_PATHS)
+WAKE_KEYS = (CONF_WAKE_ENTITIES, CONF_WAKE_PATH)
 CONTENT_KEYS = (
     CONF_SHOW_CLOCK,
     CONF_CLOCK_24H,
@@ -63,6 +71,9 @@ CONTENT_KEYS = (
     CONF_FORECAST_DAYS,
     CONF_ENTITIES,
     CONF_ALERT_ENTITIES,
+    CONF_INFO_IMAGE,
+    CONF_INFO_TITLE,
+    CONF_INFO_ENTITY,
 )
 LOOK_KEYS = (
     CONF_BACKGROUND,
@@ -85,6 +96,8 @@ DEFAULTS: dict = {
     CONF_IDLE_TIME: 120,
     CONF_USERS: [],
     CONF_PATHS: "",
+    CONF_WAKE_ENTITIES: [],
+    CONF_WAKE_PATH: "",
     CONF_SHOW_CLOCK: True,
     CONF_CLOCK_24H: True,
     CONF_SHOW_SECONDS: False,
@@ -94,6 +107,9 @@ DEFAULTS: dict = {
     CONF_FORECAST_DAYS: 4,
     CONF_ENTITIES: [],
     CONF_ALERT_ENTITIES: [],
+    CONF_INFO_IMAGE: "",
+    CONF_INFO_TITLE: "",
+    CONF_INFO_ENTITY: None,
     CONF_BACKGROUND: BG_BLACK,
     CONF_BACKGROUND_IMAGE: "",
     CONF_ACCENT_COLOR: [255, 255, 255],
@@ -112,6 +128,7 @@ DEFAULTS: dict = {
 FRONTEND_KEYS = (
     CONF_IDLE_TIME,
     CONF_PATHS,
+    *WAKE_KEYS,
     *CONTENT_KEYS,
     *LOOK_KEYS,
 )

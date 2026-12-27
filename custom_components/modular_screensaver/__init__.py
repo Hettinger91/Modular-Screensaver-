@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 import logging
@@ -13,14 +15,20 @@ import voluptuous as vol
 from homeassistant.components import frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_ENTITY_ID, Platform
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+)
+from homeassistant.core import HassJob, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
     async_dispatcher_send,
 )
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -46,6 +54,10 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+RECONNECT_GRACE = 20  # Sekunden
+DISPLAY_TIMEOUT = 10  # Sekunden
+FAILED = "failed"
+
 PLATFORMS = [Platform.SWITCH, Platform.BINARY_SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -64,8 +76,12 @@ class ScreensaverRuntime:
     hass: HomeAssistant
     entry: ConfigEntry
     enabled: bool = True
-    active_clients: set[int] = field(default_factory=set)
-    applied_mode: str | None = None  # "normal" | "dim" | "off" | "none"
+    active_clients: set[str] = field(default_factory=set)
+    applied_mode: str | None = None  # None = unberührt | "normal" | "dim" | "off" | FAILED
+    _controlled: str | None = None
+    _start_checked: bool = False
+    _drops: dict[str, Callable[[], None]] = field(default_factory=dict)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def options(self) -> dict[str, Any]:
@@ -98,21 +114,52 @@ class ScreensaverRuntime:
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
         if not enabled:
-            self.active_clients.clear()
-            async_dispatcher_send(self.hass, SIGNAL_ACTIVE)
-            self.hass.async_create_task(self.async_apply_display())
+            for client in list(self.active_clients):
+                self.set_client_active(client, False)
         self.notify_update()
 
     @callback
-    def set_client_active(self, client: int, active: bool) -> None:
+    def set_client_active(self, client: str, active: bool) -> None:
+        self.cancel_drop(client)
         before = self.any_active
         if active and self.enabled:
+            if client in self.active_clients:
+                return
             self.active_clients.add(client)
         else:
+            if client not in self.active_clients:
+                return
             self.active_clients.discard(client)
+        async_dispatcher_send(self.hass, SIGNAL_ACTIVE)
         if before != self.any_active:
-            async_dispatcher_send(self.hass, SIGNAL_ACTIVE)
             self.hass.async_create_task(self.async_apply_display())
+
+    # Verbindungsabbrüche (WLAN, Neuladen) kurz überbrücken, sonst würde das
+    # Display bei jedem Aussetzer – auch nachts – kurz hell werden.
+    @callback
+    def client_disconnected(self, client: str) -> None:
+        if client not in self.active_clients:
+            return
+        self.cancel_drop(client)
+
+        @callback
+        def _drop(_now: datetime) -> None:
+            self._drops.pop(client, None)
+            self.set_client_active(client, False)
+
+        self._drops[client] = async_call_later(
+            self.hass, RECONNECT_GRACE, HassJob(_drop, cancel_on_shutdown=True)
+        )
+
+    @callback
+    def cancel_drop(self, client: str) -> None:
+        if (cancel := self._drops.pop(client, None)) is not None:
+            cancel()
+
+    @callback
+    def cancel_all_drops(self) -> None:
+        for client in list(self._drops):
+            self.cancel_drop(client)
 
     # ------------------------------------------------------------------- Display
     def _is_night(self, now: datetime) -> bool:
@@ -139,40 +186,74 @@ class ScreensaverRuntime:
         return "dim"
 
     async def async_apply_display(self, force: bool = False) -> None:
+        # Nacheinander ausführen: schnelles Starten/Beenden darf sich nicht überholen
+        async with self._lock:
+            opts = self.options
+            entity_id = opts.get(CONF_DISPLAY_ENTITY)
+            normal = opts.get(CONF_NORMAL_BRIGHTNESS)
+
+            # Display-Entität gewechselt/entfernt -> altes Display wieder hell machen
+            if self._controlled and self._controlled != entity_id:
+                if self.applied_mode not in (None, "normal"):
+                    await self._set_brightness(self._controlled, normal)
+                self._controlled = None
+                self.applied_mode = None
+            if not entity_id:
+                self.applied_mode = None
+                return
+
+            mode = self._desired_mode()
+            if mode == "none":
+                return
+            if mode == "normal" and self.applied_mode in (None, "normal"):
+                # Der Schoner hat nichts verändert -> Helligkeit des Nutzers belassen
+                return
+            if mode == self.applied_mode and not force:
+                return
+            pct = {"off": 0, "dim": opts.get(CONF_DIM_BRIGHTNESS), "normal": normal}[mode]
+            self._controlled = entity_id
+            ok = await self._set_brightness(entity_id, pct)
+            self.applied_mode = mode if ok else FAILED
+
+    async def async_restore_after_start(self) -> None:
+        """Nach einem HA-Neustart ein noch gedimmtes Display einmalig aufhellen."""
+        if self._start_checked or self.any_active or self.applied_mode is not None:
+            return
         opts = self.options
         entity_id = opts.get(CONF_DISPLAY_ENTITY)
-        if not entity_id:
-            self.applied_mode = None
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return
-        mode = self._desired_mode()
-        if mode == self.applied_mode and not force:
+        self._start_checked = True
+        brightness = state.attributes.get("brightness")
+        dim = int(opts.get(CONF_DIM_BRIGHTNESS) or 0)
+        normal = int(opts.get(CONF_NORMAL_BRIGHTNESS) or 0)
+        if state.state != STATE_ON or brightness is None or not 0 < dim < normal:
             return
-        self.applied_mode = mode
-        try:
-            if mode == "off":
-                await self.hass.services.async_call(
-                    "light", "turn_off", {ATTR_ENTITY_ID: entity_id}, blocking=True
-                )
-            elif mode == "dim":
-                await self._turn_on(entity_id, opts.get(CONF_DIM_BRIGHTNESS))
-            elif mode == "normal":
-                await self._turn_on(entity_id, opts.get(CONF_NORMAL_BRIGHTNESS))
-        except Exception:  # noqa: BLE001 – Display-Fehler dürfen den Schoner nicht stoppen
-            _LOGGER.exception("Display %s konnte nicht gesteuert werden", entity_id)
+        if abs(brightness / 255 * 100 - dim) <= 1.5:
+            async with self._lock:
+                if not self.any_active:
+                    await self._set_brightness(entity_id, normal)
 
-    async def _turn_on(self, entity_id: str, pct: Any) -> None:
-        pct = int(pct or 0)
-        if pct <= 0:
-            await self.hass.services.async_call(
-                "light", "turn_off", {ATTR_ENTITY_ID: entity_id}, blocking=True
-            )
-            return
-        await self.hass.services.async_call(
-            "light",
-            "turn_on",
-            {ATTR_ENTITY_ID: entity_id, "brightness_pct": min(pct, 100)},
-            blocking=True,
-        )
+    async def _set_brightness(self, entity_id: str, pct: Any) -> bool:
+        """Helligkeit setzen; False = nicht erreichbar, wird später wiederholt."""
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state == STATE_UNAVAILABLE:
+            _LOGGER.debug("Display %s ist nicht erreichbar", entity_id)
+            return False
+        pct = min(int(pct or 0), 100)
+        data: dict[str, Any] = {ATTR_ENTITY_ID: entity_id}
+        if pct > 0:
+            data["brightness_pct"] = pct
+        try:
+            async with asyncio.timeout(DISPLAY_TIMEOUT):
+                await self.hass.services.async_call(
+                    "light", "turn_on" if pct > 0 else "turn_off", data, blocking=True
+                )
+        except Exception as err:  # noqa: BLE001 – Display-Fehler dürfen den Schoner nicht stoppen
+            _LOGGER.warning("Display %s konnte nicht gesteuert werden: %r", entity_id, err)
+            return False
+        return True
 
 
 def _parse_time(value: Any) -> time | None:
@@ -185,6 +266,18 @@ def _parse_time(value: Any) -> time | None:
 
 def _runtime(hass: HomeAssistant) -> ScreensaverRuntime | None:
     return hass.data.get(DOMAIN)
+
+
+def _connections(hass: HomeAssistant) -> dict[str, set[object]]:
+    """Offene Abos je Gerät (überlebt ein Neuladen der Integration)."""
+    return hass.data.setdefault(f"{DOMAIN}_connections", {})
+
+
+def _client_id(connection: websocket_api.ActiveConnection, msg: dict) -> str:
+    return msg.get("client_id") or f"conn-{id(connection)}"
+
+
+CLIENT_ID = vol.All(str, vol.Length(min=1, max=64))
 
 
 # ----------------------------------------------------------------------- Setup
@@ -226,7 +319,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ScreensaverConfigEntry) 
     entry.async_on_unload(lambda: frontend.remove_extra_js_url(hass, js_url))
 
     async def _tick(_now: datetime) -> None:
-        if runtime.any_active:
+        if runtime.any_active or runtime.applied_mode == FAILED:
             await runtime.async_apply_display()
 
     entry.async_on_unload(
@@ -250,6 +343,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ScreensaverConfigEntry)
     if unloaded:
         runtime = entry.runtime_data
         was_active = runtime.any_active
+        runtime.cancel_all_drops()
         runtime.active_clients.clear()
         if hass.data.get(DOMAIN) is runtime:
             hass.data.pop(DOMAIN)
@@ -260,7 +354,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ScreensaverConfigEntry)
 
 
 # ------------------------------------------------------------------- Websocket
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/subscribe",
+        vol.Optional("client_id"): CLIENT_ID,
+    }
+)
 @callback
 def ws_subscribe(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
@@ -268,7 +367,9 @@ def ws_subscribe(
     """Konfiguration abonnieren; liefert sofort und bei jeder Änderung."""
     msg_id = msg["id"]
     user_id = connection.user.id if connection.user else None
-    client = id(connection)
+    client = _client_id(connection, msg)
+    token = object()
+    connections = _connections(hass)
 
     @callback
     def _send_config() -> None:
@@ -295,17 +396,27 @@ def ws_subscribe(
     def _unsub() -> None:
         unsub_update()
         unsub_cmd()
+        tokens = connections.get(client, set())
+        tokens.discard(token)
+        if tokens:  # Gerät ist bereits über eine neue Verbindung da
+            return
+        connections.pop(client, None)
         runtime = _runtime(hass)
         if runtime is not None:
-            runtime.set_client_active(client, False)
+            runtime.client_disconnected(client)
 
+    connections.setdefault(client, set()).add(token)
     connection.subscriptions[msg_id] = _unsub
     connection.send_result(msg_id)
     _send_config()
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/report", vol.Required("active"): bool}
+    {
+        vol.Required("type"): f"{DOMAIN}/report",
+        vol.Required("active"): bool,
+        vol.Optional("client_id"): CLIENT_ID,
+    }
 )
 @callback
 def ws_report(
@@ -314,5 +425,8 @@ def ws_report(
     """Frontend meldet, ob der Schoner gerade sichtbar ist."""
     runtime = _runtime(hass)
     if runtime is not None:
-        runtime.set_client_active(id(connection), msg["active"])
+        applies = runtime.user_applies(connection.user.id if connection.user else None)
+        runtime.set_client_active(_client_id(connection, msg), msg["active"] and applies)
+        if applies and not msg["active"]:
+            hass.async_create_task(runtime.async_restore_after_start())
     connection.send_result(msg["id"])
